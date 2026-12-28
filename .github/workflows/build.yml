@@ -30,41 +30,16 @@ jobs:
         run: |
           set -eo pipefail
           export LANG=C.UTF-8
-          {
-            echo "== env =="
-            uname -a
-            g++ --version | head -2
-            locale
-            pwd
-            ls -la
-            echo "== compile =="
-            # 先编译为 ASCII 文件名，再用 mv 改成中文名（ld 在非中文代码页下无法直接写中文输出文件名）
-            g++ -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows \
-              src/main.cpp src/ui.cpp src/render.cpp src/bible_data.cpp src/sqlite_reader.cpp src/settings.cpp \
-              -o ChineseBibleProjection.exe -lgdiplus -luser32 -lgdi32 -lcomdlg32 -lcomctl32
-            echo "== g++ done, exit=$? =="
-            mv ChineseBibleProjection.exe "中文圣经投影.exe"
-            ls -la "中文圣经投影.exe"
-            mkdir -p package
-            cp "中文圣经投影.exe" package/
-            cp cuvs.db package/
-            cp -r versions package/
-            cp README.md LICENSE package/
-          } 2>&1 | tee build.log
-
-      - name: Publish build log on failure
-        if: failure()
-        shell: pwsh
-        run: |
-          if (Test-Path build.log) {
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git checkout -B ci-log
-            Copy-Item build.log ci-log.txt -Force
-            git add -f ci-log.txt
-            git commit -m "ci build log"
-            git push -f origin ci-log
-          }
+          # 先编译为 ASCII 文件名，再用 mv 改成中文名（ld 在非中文代码页下无法直接写中文输出文件名）
+          g++ -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows \
+            src/main.cpp src/ui.cpp src/render.cpp src/bible_data.cpp src/sqlite_reader.cpp src/settings.cpp \
+            -o ChineseBibleProjection.exe -lgdiplus -luser32 -lgdi32 -lcomdlg32 -lcomctl32
+          mv ChineseBibleProjection.exe "中文圣经投影.exe"
+          mkdir -p package
+          cp "中文圣经投影.exe" package/
+          cp cuvs.db package/
+          cp -r versions package/
+          cp README.md LICENSE package/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
