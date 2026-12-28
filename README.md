@@ -26,7 +26,7 @@
 
 ## 下载
 
-到 [Releases](../../releases) 下载 `中文圣经投影-win64.zip`，解压后直接运行 `中文圣经投影.exe`（压缩包内已包含 `cuvs.db` 与 `versions/extra.db`）。
+到 [Releases](../../releases) 下载 `chinese-bible-projection-win64.zip`，解压后直接运行 `中文圣经投影.exe`（压缩包内已包含 `cuvs.db` 与 `versions/extra.db`，exe 已静态链接运行库，无需安装 MSYS2 或 .NET）。
 
 > 需要 Windows 10/11 64 位。首次运行会在程序目录生成 `settings.ini` 保存个人设置。
 
