@@ -1,0 +1,56 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (UCRT64 g++)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Compile
+        shell: msys2 {0}
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows \
+            src/main.cpp src/ui.cpp src/render.cpp src/bible_data.cpp src/sqlite_reader.cpp src/settings.cpp \
+            -o "中文圣经投影.exe" -lgdiplus -luser32 -lgdi32 -lcomdlg32 -lcomctl32
+          mkdir -p package
+          cp "中文圣经投影.exe" package/
+          cp cuvs.db package/
+          cp -r versions package/
+          cp README.md LICENSE package/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChineseBibleProjection-win64
+          path: package
+
+      - name: Package zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: Compress-Archive -Path package\* -DestinationPath "中文圣经投影-win64.zip"
+
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: 中文圣经投影-win64.zip
+          generate_release_notes: true

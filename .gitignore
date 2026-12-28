@@ -1,0 +1,21 @@
+# 构建产物
+*.exe
+*.o
+*.obj
+*.a
+*.dll
+*.pdb
+*.ilk
+build/
+package/
+dist/
+
+# 用户个人配置（字体、颜色、上次版本、投影屏幕选择等）
+settings.ini
+
+# 编辑器 / 系统
+.vs/
+*.user
+*.suo
+.DS_Store
+Thumbs.db

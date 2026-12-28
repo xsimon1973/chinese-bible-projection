@@ -1,0 +1,36 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "C++: 编译中文圣经投影",
+      "type": "shell",
+      "command": "g++",
+      "args": [
+        "-std=c++17",
+        "-g",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wno-missing-field-initializers",
+        "-municode",
+        "-mwindows",
+        "src/main.cpp",
+        "src/ui.cpp",
+        "src/render.cpp",
+        "src/bible_data.cpp",
+        "src/sqlite_reader.cpp",
+        "src/settings.cpp",
+        "-o",
+        "中文圣经投影.exe",
+        "-lgdiplus",
+        "-luser32",
+        "-lgdi32",
+        "-lcomdlg32",
+        "-lcomctl32"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    }
+  ]
+}
