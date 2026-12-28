@@ -28,14 +28,41 @@ jobs:
       - name: Compile
         shell: msys2 {0}
         run: |
-          g++ -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows \
-            src/main.cpp src/ui.cpp src/render.cpp src/bible_data.cpp src/sqlite_reader.cpp src/settings.cpp \
-            -o "中文圣经投影.exe" -lgdiplus -luser32 -lgdi32 -lcomdlg32 -lcomctl32
-          mkdir -p package
-          cp "中文圣经投影.exe" package/
-          cp cuvs.db package/
-          cp -r versions package/
-          cp README.md LICENSE package/
+          set -eo pipefail
+          export LANG=C.UTF-8
+          {
+            echo "== env =="
+            uname -a
+            g++ --version | head -2
+            locale
+            pwd
+            ls -la
+            echo "== compile =="
+            g++ -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows \
+              src/main.cpp src/ui.cpp src/render.cpp src/bible_data.cpp src/sqlite_reader.cpp src/settings.cpp \
+              -o "中文圣经投影.exe" -lgdiplus -luser32 -lgdi32 -lcomdlg32 -lcomctl32
+            echo "== g++ done, exit=$? =="
+            ls -la "中文圣经投影.exe"
+            mkdir -p package
+            cp "中文圣经投影.exe" package/
+            cp cuvs.db package/
+            cp -r versions package/
+            cp README.md LICENSE package/
+          } 2>&1 | tee build.log
+
+      - name: Publish build log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path build.log) {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout -B ci-log
+            Copy-Item build.log ci-log.txt -Force
+            git add -f ci-log.txt
+            git commit -m "ci build log"
+            git push -f origin ci-log
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
