@@ -17,6 +17,7 @@
         "src/main.cpp",
         "src/ui.cpp",
         "src/render.cpp",
+        "src/dpi.cpp",
         "src/bible_data.cpp",
         "src/sqlite_reader.cpp",
         "src/settings.cpp",

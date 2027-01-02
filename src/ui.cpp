@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <gdiplus.h>
 
+#include "dpi.h"
 #include "monitor_select.h"
 #include "utf8.h"
 
@@ -21,7 +22,7 @@ enum {
     IDW_BLANK, IDW_LIVE, IDW_MONITOR,
     IDW_PREV_LINE, IDW_NEXT_LINE, IDW_PREV_SCREEN, IDW_NEXT_SCREEN,
     IDW_BEGIN, IDW_END, IDW_SETTINGS, IDW_HELP, IDW_STATUS, IDW_HINT,
-    IDW_VERSION, IDW_VLABEL
+    IDW_VERSION, IDW_VLABEL, IDW_BOOKLABEL, IDW_HISTLABEL, IDW_PREVIEWLABEL
 };
 
 enum {
@@ -43,6 +44,7 @@ struct SettingsDlgState {
     RECT previewRect = {0, 0, 0, 0};
     COLORREF custColors[16] = {0};
     std::vector<Verse> sampleVerses;
+    UINT dpi = 96;
 };
 
 struct AutoSuppress {
@@ -137,12 +139,25 @@ void showNoExtensionHint(HWND owner) {
                 L"未检测到扩展屏", MB_OK | MB_ICONINFORMATION);
 }
 
-void previewCanvas(const RECT& area, int& px, int& py, int& pw, int& ph) {
+// 主屏预览按目标扩展屏的实际宽高比显示（例如 4:3 投影仪、16:10 电视、21:9 带鱼屏），
+// 没有扩展屏时按 16:9 显示。
+double previewAspect(const AppContext& ctx) {
+    RECT lr = targetLiveRect(ctx.settings);
+    int lw = lr.right - lr.left, lh = lr.bottom - lr.top;
+    if (lw > 20 && lh > 20) return static_cast<double>(lw) / static_cast<double>(lh);
+    return 16.0 / 9.0;
+}
+
+void previewCanvas(const RECT& area, double aspect, int& px, int& py, int& pw, int& ph) {
     int rw = static_cast<int>(std::max(0L, area.right - area.left));
     int rh = static_cast<int>(std::max(0L, area.bottom - area.top));
+    if (aspect < 0.5 || aspect > 5.0) aspect = 16.0 / 9.0;
     pw = rw;
-    ph = rw * 9 / 16;
-    if (ph > rh) { ph = rh; pw = rh * 16 / 9; }
+    ph = static_cast<int>(rw / aspect + 0.5);
+    if (ph > rh) {
+        ph = rh;
+        pw = static_cast<int>(rh * aspect + 0.5);
+    }
     px = area.left + (rw - pw) / 2;
     py = area.top + (rh - ph) / 2;
 }
@@ -176,15 +191,27 @@ void invalidateViews(AppContext& ctx) {
 
 void buildLayouts(AppContext& ctx) {
     int px, py, pw, ph;
-    previewCanvas(ctx.previewRect, px, py, pw, ph);
+    previewCanvas(ctx.previewRect, previewAspect(ctx), px, py, pw, ph);
     if (pw > 20 && ph > 20) {
         Bitmap bmp(pw, ph, PixelFormat32bppARGB);
         Graphics g(&bmp);
         ctx.previewLayout = buildLayout(g, pw, ph, ctx.settings, ctx.queryVerses,
                                         ctx.queryTitle, ctx.startLine == 0);
     }
-    RECT lr = targetLiveRect(ctx.settings);
-    int lw = lr.right - lr.left, lh = lr.bottom - lr.top;
+    // 投影排版以投影窗实际客户区（物理像素）为准；仅在投影中才需要构建，未投影时按目标扩展屏分辨率排版
+    int lw = 0, lh = 0;
+    if (ctx.live || ctx.hwndLive) {
+        if (ctx.hwndLive) {
+            RECT cr = {0, 0, 0, 0};
+            GetClientRect(ctx.hwndLive, &cr);
+            lw = cr.right - cr.left;
+            lh = cr.bottom - cr.top;
+        } else {
+            RECT lr = targetLiveRect(ctx.settings);
+            lw = lr.right - lr.left;
+            lh = lr.bottom - lr.top;
+        }
+    }
     if (lw > 20 && lh > 20) {
         Bitmap bmp(lw, lh, PixelFormat32bppARGB);
         Graphics g(&bmp);
@@ -209,7 +236,7 @@ void paintCanvas(HWND hwnd, int x, int y, int w, int h,
     HBITMAP old = static_cast<HBITMAP>(SelectObject(mem, bmp));
     {
         Graphics g(mem);
-        drawLayout(g, layout, settings, startLine, blank);
+        drawLayout(g, layout, settings, startLine, blank, w, h);
     }
     BitBlt(hdc, x, y, w, h, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
@@ -474,10 +501,10 @@ struct FontChoice {
     bool bold;
 };
 
-bool chooseFontDlg(HWND owner, FontChoice& fc) {
+bool chooseFontDlg(HWND owner, FontChoice& fc, UINT dpi) {
     LOGFONTW lf = {0};
     lf.lfCharSet = DEFAULT_CHARSET;
-    lf.lfHeight = -MulDiv(fc.pt, 96, 72);
+    lf.lfHeight = -MulDiv(fc.pt, static_cast<int>(dpi), 72);
     lf.lfWeight = fc.bold ? FW_BOLD : FW_NORMAL;
     wcsncpy(lf.lfFaceName, fc.name.c_str(), LF_FACESIZE - 1);
     CHOOSEFONTW cf = {0};
@@ -535,7 +562,10 @@ void paintSettings(HWND hwnd, SettingsDlgState* st) {
         GetWindowRect(sw.btn, &r);
         POINT pt{r.left, r.top};
         ScreenToClient(hwnd, &pt);
-        RECT box{pt.x + 88, pt.y + 5, pt.x + 104, pt.y + 21};
+        int sx = MulDiv(88, static_cast<int>(st->dpi), 96);
+        int sw2 = MulDiv(16, static_cast<int>(st->dpi), 96);
+        int sy = MulDiv(5, static_cast<int>(st->dpi), 96);
+        RECT box{pt.x + sx, pt.y + sy, pt.x + sx + sw2, pt.y + sy + sw2};
         HBRUSH br = CreateSolidBrush(sw.color);
         FillRect(hdc, &box, br);
         DeleteObject(br);
@@ -571,9 +601,12 @@ void openSettings(AppContext& ctx) {
     st->ctx = &ctx;
     st->tmp = ctx.settings;
     st->sampleVerses = ctx.db().getVerses(43, 3, 16, 18);
+    st->dpi = ctx.uiDpi > 0 ? ctx.uiDpi : 96;
     HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"FreeWorshipSettings", L"设置",
                                WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU,
-                               CW_USEDEFAULT, CW_USEDEFAULT, 620, 500,
+                               CW_USEDEFAULT, CW_USEDEFAULT,
+                               MulDiv(620, static_cast<int>(st->dpi), 96),
+                               MulDiv(500, static_cast<int>(st->dpi), 96),
                                ctx.hwndMain, nullptr, ctx.hInst, st);
     if (!dlg) { delete st; return; }
     EnableWindow(ctx.hwndMain, FALSE);
@@ -641,15 +674,77 @@ bool handleShortcutKey(AppContext& ctx, HWND focus, WPARAM key) {
     return false;
 }
 
+// 按当前主窗口 DPI 重新创建界面字体，并应用到全部子控件
+void applyUiFont(AppContext& ctx) {
+    if (ctx.uiFont) {
+        DeleteObject(ctx.uiFont);
+        ctx.uiFont = nullptr;
+    }
+    int dpi = static_cast<int>(ctx.uiDpi > 0 ? ctx.uiDpi : 96);
+    ctx.uiFont = CreateFontW(MulDiv(16, dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                             OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, L"微软雅黑");
+    if (!ctx.hwndMain || !ctx.uiFont) return;
+    SendMessageW(ctx.hwndMain, WM_SETFONT, reinterpret_cast<WPARAM>(ctx.uiFont), TRUE);
+    EnumChildWindows(ctx.hwndMain, [](HWND child, LPARAM lp) -> BOOL {
+        SendMessageW(child, WM_SETFONT, static_cast<WPARAM>(lp), TRUE);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(ctx.uiFont));
+}
+
+// 主窗口控件布局：所有尺寸按 uiDpi/96 缩放，适配 100% / 125% / 150% / 200% 等系统缩放
+void layoutMainControls(AppContext& ctx, int W, int H) {
+    HWND hwnd = ctx.hwndMain;
+    if (!hwnd) return;
+    const int dpi = static_cast<int>(ctx.uiDpi > 0 ? ctx.uiDpi : 96);
+    auto S = [dpi](int v) { return MulDiv(v, dpi, 96); };
+
+    int ctrlY = H - S(118);
+    int listTop = S(90);
+    int listH = std::max(S(80), ctrlY - S(14) - listTop);
+    int showX = W - S(92);
+    int comboW = S(200);
+    int comboX = showX - S(12) - comboW;
+    int labelX = comboX - S(44);
+
+    MoveWindow(GetDlgItem(hwnd, IDW_HINT), S(12), S(8), std::max(S(200), W - S(24)), S(20), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_KEY), S(12), S(32), std::max(S(160), labelX - S(24)), S(28), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_VLABEL), labelX, S(36), S(40), S(22), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_VERSION), comboX, S(32), comboW, S(220), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_QUERY), showX, S(32), S(80), S(28), TRUE);
+
+    MoveWindow(GetDlgItem(hwnd, IDW_BOOKLABEL), S(12), S(68), S(180), S(20), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_HISTLABEL), S(242), S(68), S(200), S(20), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_PREVIEWLABEL), S(422), S(68), S(100), S(20), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_BOOKLIST), S(12), listTop, S(220), listH, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_HISTORY), S(242), listTop, S(170), listH, TRUE);
+    ctx.previewRect = {S(422), listTop, W - S(12), ctrlY - S(14)};
+
+    MoveWindow(GetDlgItem(hwnd, IDW_BLANK), S(12), ctrlY, S(86), S(24), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_LIVE), S(106), ctrlY, S(86), S(24), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_MONITOR), S(200), ctrlY, S(116), S(24), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_STATUS), S(324), ctrlY, std::max(S(80), W - S(336)), S(24), TRUE);
+
+    int navY = H - S(82);
+    int n = 6, gap = S(8);
+    int bw = std::max(S(80), (W - S(24) - gap * (n - 1)) / n);
+    int ids[n] = {IDW_PREV_LINE, IDW_NEXT_LINE, IDW_PREV_SCREEN,
+                  IDW_NEXT_SCREEN, IDW_BEGIN, IDW_END};
+    for (int i = 0; i < n; ++i) {
+        MoveWindow(GetDlgItem(hwnd, ids[i]), S(12) + i * (bw + gap), navY, bw, S(30), TRUE);
+    }
+    MoveWindow(GetDlgItem(hwnd, IDW_SETTINGS), S(12), H - S(46), S(96), S(30), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDW_HELP), S(116), H - S(46), S(96), S(30), TRUE);
+}
+
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     AppContext* ctx = reinterpret_cast<AppContext*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_CREATE) {
         ctx = reinterpret_cast<AppContext*>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
         ctx->hwndMain = hwnd;
-        ctx->uiFont = CreateFontW(16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                  OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                  DEFAULT_PITCH | FF_DONTCARE, L"微软雅黑");
+        ctx->uiDpi = windowDpi(hwnd);
+        applyUiFont(*ctx);
 
         addCtrl(hwnd, L"STATIC", L"输入经文索引即实时预览 · F5/↓/空格 下一行  F6/↑ 上一行  F7/PgDn 下一屏  F8/PgUp 上一屏  B 黑屏  L 投影(仅扩展屏)",
                 SS_LEFT, 12, 8, 1100, 20, IDW_HINT, ctx->uiFont);
@@ -665,9 +760,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         addCtrl(hwnd, L"BUTTON", L"显示", BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
                 520, 32, 76, 28, IDW_QUERY, ctx->uiFont);
 
-        addCtrl(hwnd, L"STATIC", L"书卷（单击切换）", SS_LEFT, 12, 68, 180, 20, 0, ctx->uiFont);
-        addCtrl(hwnd, L"STATIC", L"历史记录（单击回看）", SS_LEFT, 242, 68, 200, 20, 0, ctx->uiFont);
-        addCtrl(hwnd, L"STATIC", L"预览", SS_LEFT, 422, 68, 100, 20, 0, ctx->uiFont);
+        addCtrl(hwnd, L"STATIC", L"书卷（单击切换）", SS_LEFT, 12, 68, 180, 20, IDW_BOOKLABEL, ctx->uiFont);
+        addCtrl(hwnd, L"STATIC", L"历史记录（单击回看）", SS_LEFT, 242, 68, 200, 20, IDW_HISTLABEL, ctx->uiFont);
+        addCtrl(hwnd, L"STATIC", L"预览", SS_LEFT, 422, 68, 100, 20, IDW_PREVIEWLABEL, ctx->uiFont);
         addCtrl(hwnd, L"LISTBOX", nullptr, WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS,
                 12, 90, 220, 300, IDW_BOOKLIST, ctx->uiFont);
         addCtrl(hwnd, L"LISTBOX", nullptr, WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS,
@@ -699,39 +794,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     switch (msg) {
         case WM_SIZE: {
             int W = LOWORD(lParam), H = HIWORD(lParam);
-            int ctrlY = H - 118;
-            int listTop = 90;
-            int listH = std::max(80, ctrlY - 14 - listTop);
-            int bookH = listH;
-            int histH = listH;
-            int showX = W - 92;
-            int comboW = 200;
-            int comboX = showX - 12 - comboW;
-            int labelX = comboX - 44;
-            MoveWindow(GetDlgItem(hwnd, IDW_KEY), 12, 32, std::max(160, labelX - 24), 28, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_VLABEL), labelX, 36, 40, 22, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_VERSION), comboX, 32, comboW, 220, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_QUERY), showX, 32, 80, 28, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_BOOKLIST), 12, listTop, 220, bookH, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_HISTORY), 242, listTop, 170, histH, TRUE);
-            ctx->previewRect = {422, 90, W - 12, ctrlY - 14};
-
-            MoveWindow(GetDlgItem(hwnd, IDW_BLANK), 12, ctrlY, 86, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_LIVE), 106, ctrlY, 86, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_MONITOR), 200, ctrlY, 116, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_STATUS), 324, ctrlY, std::max(80, W - 336), 24, TRUE);
-
-            int navY = H - 82;
-            int n = 6, gap = 8;
-            int bw = std::max(80, (W - 24 - gap * (n - 1)) / n);
-            int ids[n] = {IDW_PREV_LINE, IDW_NEXT_LINE, IDW_PREV_SCREEN,
-                          IDW_NEXT_SCREEN, IDW_BEGIN, IDW_END};
-            for (int i = 0; i < n; ++i) {
-                MoveWindow(GetDlgItem(hwnd, ids[i]), 12 + i * (bw + gap), navY, bw, 30, TRUE);
-            }
-            MoveWindow(GetDlgItem(hwnd, IDW_SETTINGS), 12, H - 46, 96, 30, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDW_HELP), 116, H - 46, 96, 30, TRUE);
+            layoutMainControls(*ctx, W, H);
             buildLayouts(*ctx);
+            // 控件位置变化后重绘整个客户区，避免原位置残留旧像素
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            // 主窗口被拖到不同缩放比例的显示器：更新字体并按建议矩形重新布局
+            ctx->uiDpi = HIWORD(wParam);
+            applyUiFont(*ctx);
+            const RECT* pr = reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(hwnd, nullptr, pr->left, pr->top, pr->right - pr->left, pr->bottom - pr->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT rc = {0, 0, 0, 0};
+            GetClientRect(hwnd, &rc);
+            layoutMainControls(*ctx, rc.right, rc.bottom);
+            buildLayouts(*ctx);
+            InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         case WM_COMMAND: {
@@ -848,8 +928,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_PAINT: {
             PAINTSTRUCT ps;
             BeginPaint(hwnd, &ps);
+            // 背景在 WM_PAINT 中统一填充，控件移动/缩放后不会残留旧像素
+            RECT client;
+            GetClientRect(hwnd, &client);
+            FillRect(ps.hdc, &client, GetSysColorBrush(COLOR_WINDOW));
             int px, py, pw, ph;
-            previewCanvas(ctx->previewRect, px, py, pw, ph);
+            previewCanvas(ctx->previewRect, previewAspect(*ctx), px, py, pw, ph);
             if (pw > 20 && ph > 20) {
                 RECT frame{px - 1, py - 1, px + pw + 1, py + ph + 1};
                 FrameRect(ps.hdc, &frame, reinterpret_cast<HBRUSH>(GetStockObject(GRAY_BRUSH)));
@@ -890,6 +974,22 @@ LRESULT CALLBACK LiveWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     if (!ctx) return DefWindowProcW(hwnd, msg, wParam, lParam);
     switch (msg) {
         case WM_ERASEBKGND: return 1;
+        case WM_SIZE:
+            // 投影窗尺寸变化（分辨率切换、DPI 变化等）：按新的客户区尺寸重新排版
+            buildLayouts(*ctx);
+            return 0;
+        case WM_DPICHANGED: {
+            // 扩展屏缩放比例变化：始终铺满目标扩展屏，不采用系统建议的小矩形。
+            // 注意这里只移动已有窗口，不能在窗口创建过程中再次调用 placeLiveWindow（可能递归创建）。
+            bool ok = false;
+            RECT r = targetLiveRect(ctx->settings, &ok);
+            if (ok) {
+                SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                             SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            }
+            buildLayouts(*ctx);
+            return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps;
             BeginPaint(hwnd, &ps);
@@ -920,44 +1020,46 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         st = reinterpret_cast<SettingsDlgState*>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
         HFONT font = st->ctx->uiFont;
-        int x = 16, y = 14, row = 28;
+        const int dpi = static_cast<int>(st->dpi > 0 ? st->dpi : 96);
+        auto S = [dpi](int v) { return MulDiv(v, dpi, 96); };
+        int x = S(16), y = S(14), row = S(28);
 
-        addCtrl(hwnd, L"STATIC", L"经文字体:", SS_LEFT, x, y, 90, 22, 0, font);
-        st->hVFont = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + 96, y, 260, 24, IDS_VFONTBTN, font);
+        addCtrl(hwnd, L"STATIC", L"经文字体:", SS_LEFT, x, y, S(90), S(22), 0, font);
+        st->hVFont = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + S(96), y, S(260), S(24), IDS_VFONTBTN, font);
         y += row;
-        addCtrl(hwnd, L"STATIC", L"经文编号字体:", SS_LEFT, x, y, 90, 22, 0, font);
-        st->hNFont = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + 96, y, 260, 24, IDS_NFONTBTN, font);
+        addCtrl(hwnd, L"STATIC", L"经文编号字体:", SS_LEFT, x, y, S(90), S(22), 0, font);
+        st->hNFont = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + S(96), y, S(260), S(24), IDS_NFONTBTN, font);
         y += row;
-        addCtrl(hwnd, L"STATIC", L"标题字体:", SS_LEFT, x, y, 90, 22, 0, font);
-        st->hTFont = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + 96, y, 260, 24, IDS_TFONTBTN, font);
-        y += row + 4;
-        addCtrl(hwnd, L"STATIC", L"经文颜色:", SS_LEFT, x, y, 84, 22, 0, font);
-        st->hVColor = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + 90, y, 110, 24, IDS_VCOLORBTN, font);
-        addCtrl(hwnd, L"STATIC", L"编号颜色:", SS_LEFT, x + 210, y, 84, 22, 0, font);
-        st->hNColor = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + 300, y, 110, 24, IDS_NCOLORBTN, font);
+        addCtrl(hwnd, L"STATIC", L"标题字体:", SS_LEFT, x, y, S(90), S(22), 0, font);
+        st->hTFont = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + S(96), y, S(260), S(24), IDS_TFONTBTN, font);
+        y += row + S(4);
+        addCtrl(hwnd, L"STATIC", L"经文颜色:", SS_LEFT, x, y, S(84), S(22), 0, font);
+        st->hVColor = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + S(90), y, S(110), S(24), IDS_VCOLORBTN, font);
+        addCtrl(hwnd, L"STATIC", L"编号颜色:", SS_LEFT, x + S(210), y, S(84), S(22), 0, font);
+        st->hNColor = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + S(300), y, S(110), S(24), IDS_NCOLORBTN, font);
         y += row;
-        addCtrl(hwnd, L"STATIC", L"标题颜色:", SS_LEFT, x, y, 84, 22, 0, font);
-        st->hTColor = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + 90, y, 110, 24, IDS_TCOLORBTN, font);
-        addCtrl(hwnd, L"STATIC", L"背景颜色:", SS_LEFT, x + 210, y, 84, 22, 0, font);
-        st->hBg = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + 300, y, 110, 24, IDS_BGCOLORBTN, font);
-        y += row + 6;
-        addCtrl(hwnd, L"STATIC", L"顶部留空:(0-100)", SS_LEFT, x, y, 140, 22, 0, font);
+        addCtrl(hwnd, L"STATIC", L"标题颜色:", SS_LEFT, x, y, S(84), S(22), 0, font);
+        st->hTColor = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + S(90), y, S(110), S(24), IDS_TCOLORBTN, font);
+        addCtrl(hwnd, L"STATIC", L"背景颜色:", SS_LEFT, x + S(210), y, S(84), S(22), 0, font);
+        st->hBg = addCtrl(hwnd, L"BUTTON", L"", BS_PUSHBUTTON, x + S(300), y, S(110), S(24), IDS_BGCOLORBTN, font);
+        y += row + S(6);
+        addCtrl(hwnd, L"STATIC", L"顶部留空:(0-100)", SS_LEFT, x, y, S(140), S(22), 0, font);
         st->hTop = addCtrl(hwnd, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER,
-                           x + 146, y, 56, 24, IDS_TOPPCT, font);
-        addCtrl(hwnd, L"STATIC", L"底部留空:(0-100)", SS_LEFT, x + 210, y, 140, 22, 0, font);
+                           x + S(146), y, S(56), S(24), IDS_TOPPCT, font);
+        addCtrl(hwnd, L"STATIC", L"底部留空:(0-100)", SS_LEFT, x + S(210), y, S(140), S(22), 0, font);
         st->hBottom = addCtrl(hwnd, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER,
-                              x + 356, y, 56, 24, IDS_BOTTOMPCT, font);
-        y += row + 4;
-        st->hNewLines = addCtrl(hwnd, L"BUTTON", L"每节经文换行输出", BS_AUTOCHECKBOX, x, y, 220, 22, IDS_NEWLINES, font);
+                              x + S(356), y, S(56), S(24), IDS_BOTTOMPCT, font);
+        y += row + S(4);
+        st->hNewLines = addCtrl(hwnd, L"BUTTON", L"每节经文换行输出", BS_AUTOCHECKBOX, x, y, S(220), S(22), IDS_NEWLINES, font);
         y += row;
-        st->hTopTitle = addCtrl(hwnd, L"BUTTON", L"顶部打印标题", BS_AUTOCHECKBOX, x, y, 130, 22, IDS_TITLEATTOP, font);
-        st->hBottomTitle = addCtrl(hwnd, L"BUTTON", L"底部打印标题", BS_AUTOCHECKBOX, x + 145, y, 130, 22, IDS_TITLEATBOTTOM, font);
+        st->hTopTitle = addCtrl(hwnd, L"BUTTON", L"顶部打印标题", BS_AUTOCHECKBOX, x, y, S(130), S(22), IDS_TITLEATTOP, font);
+        st->hBottomTitle = addCtrl(hwnd, L"BUTTON", L"底部打印标题", BS_AUTOCHECKBOX, x + S(145), y, S(130), S(22), IDS_TITLEATBOTTOM, font);
         y += row;
-        st->hAlwaysTop = addCtrl(hwnd, L"BUTTON", L"总是顶部打印标题", BS_AUTOCHECKBOX, x, y, 220, 22, IDS_TITLEALWAYS, font);
+        st->hAlwaysTop = addCtrl(hwnd, L"BUTTON", L"总是顶部打印标题", BS_AUTOCHECKBOX, x, y, S(220), S(22), IDS_TITLEALWAYS, font);
         y += row;
-        addCtrl(hwnd, L"STATIC", L"投影屏幕:", SS_LEFT, x, y, 80, 22, 0, font);
+        addCtrl(hwnd, L"STATIC", L"投影屏幕:", SS_LEFT, x, y, S(80), S(22), 0, font);
         st->hMonitor = addCtrl(hwnd, L"COMBOBOX", L"", WS_BORDER | CBS_DROPDOWNLIST | WS_VSCROLL,
-                               x + 84, y, 240, 120, IDS_MONITOR, font);
+                               x + S(84), y, S(240), S(120), IDS_MONITOR, font);
         {
             auto ext = extensionMonitors();
             if (ext.empty()) {
@@ -980,13 +1082,13 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
         }
         addCtrl(hwnd, L"STATIC", L"仅输出到扩展屏（非主屏）；无扩展屏时请按 Win+P 选择「扩展」",
-                SS_LEFT, x, y + 26, 350, 20, 0, font);
+                SS_LEFT, x, y + S(26), S(350), S(20), 0, font);
 
-        addCtrl(hwnd, L"STATIC", L"实时预览", SS_LEFT, 390, 14, 120, 22, 0, font);
-        st->previewRect = {390, 40, 604, 195};
-        y += row + 44;
-        addCtrl(hwnd, L"BUTTON", L"确定", BS_PUSHBUTTON | BS_DEFPUSHBUTTON, x + 70, y, 96, 28, IDS_OK, font);
-        addCtrl(hwnd, L"BUTTON", L"取消", BS_PUSHBUTTON, x + 190, y, 96, 28, IDS_CANCEL, font);
+        addCtrl(hwnd, L"STATIC", L"实时预览", SS_LEFT, S(390), S(14), S(120), S(22), 0, font);
+        st->previewRect = {S(390), S(40), S(604), S(195)};
+        y += row + S(44);
+        addCtrl(hwnd, L"BUTTON", L"确定", BS_PUSHBUTTON | BS_DEFPUSHBUTTON, x + S(70), y, S(96), S(28), IDS_OK, font);
+        addCtrl(hwnd, L"BUTTON", L"取消", BS_PUSHBUTTON, x + S(190), y, S(96), S(28), IDS_CANCEL, font);
 
         wchar_t buf[32];
         swprintf(buf, 32, L"%d", st->tmp.topPercent);
@@ -1012,7 +1114,7 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             switch (id) {
                 case IDS_VFONTBTN: {
                     FontChoice fc{st->tmp.verseFontName, st->tmp.verseFontPt, st->tmp.verseBold};
-                    if (chooseFontDlg(hwnd, fc)) {
+                    if (chooseFontDlg(hwnd, fc, st->dpi)) {
                         st->tmp.verseFontName = fc.name; st->tmp.verseFontPt = fc.pt; st->tmp.verseBold = fc.bold;
                         refreshSettingsLabels(st); repaint();
                     }
@@ -1020,7 +1122,7 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 }
                 case IDS_NFONTBTN: {
                     FontChoice fc{st->tmp.numberFontName, st->tmp.numberFontPt, st->tmp.numberBold};
-                    if (chooseFontDlg(hwnd, fc)) {
+                    if (chooseFontDlg(hwnd, fc, st->dpi)) {
                         st->tmp.numberFontName = fc.name; st->tmp.numberFontPt = fc.pt; st->tmp.numberBold = fc.bold;
                         refreshSettingsLabels(st); repaint();
                     }
@@ -1028,7 +1130,7 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 }
                 case IDS_TFONTBTN: {
                     FontChoice fc{st->tmp.titleFontName, st->tmp.titleFontPt, st->tmp.titleBold};
-                    if (chooseFontDlg(hwnd, fc)) {
+                    if (chooseFontDlg(hwnd, fc, st->dpi)) {
                         st->tmp.titleFontName = fc.name; st->tmp.titleFontPt = fc.pt; st->tmp.titleBold = fc.bold;
                         refreshSettingsLabels(st); repaint();
                     }
@@ -1118,7 +1220,8 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 }  // namespace
 
 int runApp(HINSTANCE hInst) {
-    SetProcessDPIAware();
+    // 必须在创建任何窗口前启用：Per-Monitor V2，投影窗在任意缩放比例的显示器上都按物理像素输出
+    enablePerMonitorDpiAwareness();
     GdiplusStartupInput gdiStart;
     ULONG_PTR gdiToken = 0;
     if (GdiplusStartup(&gdiToken, &gdiStart, nullptr) != Ok) {
@@ -1164,9 +1267,20 @@ int runApp(HINSTANCE hInst) {
     wcs.lpszClassName = L"FreeWorshipSettings";
     RegisterClassW(&wcs);
 
+    // 主窗口初始尺寸按主屏 DPI 缩放，并限制在主屏工作区内（避免 150%/200% 缩放下超出屏幕）
+    UINT initDpi = primaryDpi();
+    int initW = MulDiv(1120, static_cast<int>(initDpi), 96);
+    int initH = MulDiv(780, static_cast<int>(initDpi), 96);
+    RECT workArea = {0, 0, 0, 0};
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+        int waW = workArea.right - workArea.left;
+        int waH = workArea.bottom - workArea.top;
+        if (waW > 0) initW = std::min(initW, waW);
+        if (waH > 0) initH = std::min(initH, waH);
+    }
     HWND hwnd = CreateWindowExW(0, L"FreeWorshipMain", L"FreeWorship - 中文圣经投影 (C++)",
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                                1120, 780, nullptr, nullptr, hInst, &ctx);
+                                initW, initH, nullptr, nullptr, hInst, &ctx);
     if (!hwnd) {
         GdiplusShutdown(gdiToken);
         return 1;

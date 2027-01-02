@@ -33,7 +33,7 @@ jobs:
           # -static：静态链接 libstdc++/libgcc/libwinpthread，生成的 exe 不依赖 MSYS2 运行库
           # 先编译为 ASCII 文件名，再用 mv 改成中文名（ld 在非中文代码页下无法直接写中文输出文件名）
           g++ -std=c++17 -O2 -static -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows \
-            src/main.cpp src/ui.cpp src/render.cpp src/bible_data.cpp src/sqlite_reader.cpp src/settings.cpp \
+            src/main.cpp src/ui.cpp src/render.cpp src/dpi.cpp src/bible_data.cpp src/sqlite_reader.cpp src/settings.cpp \
             -o ChineseBibleProjection.exe -lgdiplus -luser32 -lgdi32 -lcomdlg32 -lcomctl32
           mv ChineseBibleProjection.exe "中文圣经投影.exe"
           mkdir -p package

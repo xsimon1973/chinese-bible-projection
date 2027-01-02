@@ -46,9 +46,12 @@ ProjectionLayout buildLayout(Gdiplus::Graphics& g, int width, int height,
                              const std::wstring& title,
                              bool firstPage);
 
-// 从 startLine 开始绘制到 contentBottom
+// 从 startLine 开始绘制到 contentBottom。
+// fillW / fillH 为实际窗口客户区尺寸（物理像素），传 0 时使用排版画布尺寸，
+// 确保窗口尺寸与排版尺寸有细微差异时背景仍能铺满整个画面。
 void drawLayout(Gdiplus::Graphics& g, const ProjectionLayout& layout,
-                const AppSettings& settings, int startLine, bool blank);
+                const AppSettings& settings, int startLine, bool blank,
+                int fillW = 0, int fillH = 0);
 
 int visibleLineCount(const ProjectionLayout& layout);
 int maxStartLine(const ProjectionLayout& layout);

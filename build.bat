@@ -13,7 +13,7 @@ if not defined CXX (
 )
 echo Using compiler: "%CXX%"
 "%CXX%" -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows ^
-    src\main.cpp src\ui.cpp src\render.cpp src\bible_data.cpp src\sqlite_reader.cpp src\settings.cpp ^
+    src\main.cpp src\ui.cpp src\render.cpp src\dpi.cpp src\bible_data.cpp src\sqlite_reader.cpp src\settings.cpp ^
     -o "中文圣经投影.exe" -lgdiplus -luser32 -lgdi32 -lcomdlg32 -lcomctl32
 if errorlevel 1 exit /b 1
 echo Build OK: 中文圣经投影.exe

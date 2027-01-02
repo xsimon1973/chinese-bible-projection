@@ -203,13 +203,16 @@ ProjectionLayout buildLayout(Gdiplus::Graphics& g, int width, int height,
 }
 
 void drawLayout(Gdiplus::Graphics& g, const ProjectionLayout& L,
-                const AppSettings& settings, int startLine, bool blank) {
+                const AppSettings& settings, int startLine, bool blank,
+                int fillW, int fillH) {
     using namespace Gdiplus;
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
 
+    int bgW = fillW > 0 ? fillW : L.canvasW;
+    int bgH = fillH > 0 ? fillH : L.canvasH;
     SolidBrush bg(gdiColor(settings.bgColor));
-    g.FillRectangle(&bg, 0, 0, L.canvasW, L.canvasH);
+    g.FillRectangle(&bg, 0, 0, bgW, bgH);
     if (blank || !L.valid || L.lines.empty()) return;
 
     Font titleFont(settings.titleFontName.c_str(), L.titlePx,

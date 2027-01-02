@@ -26,6 +26,7 @@ struct AppContext {
     HWND hwndMain = nullptr;
     HWND hwndLive = nullptr;
     HFONT uiFont = nullptr;
+    UINT uiDpi = 96;  // 主窗口所在显示器的 DPI（96=100%），用于主界面控件缩放
 
     const BibleDatabase& db() const {
         return library.dbs().at(static_cast<size_t>(versionIndex));
